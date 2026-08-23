@@ -860,6 +860,7 @@ function renderSearchResults(data) {
         ${c.github_score !== undefined && c.github_score !== null ?
           `<div style="margin-top:8px"><span class="skill-tag" style="background:var(--blue-bg);border-color:#90caf9;color:var(--blue)">GitHub: ${c.github_score}/100</span></div>` : ''}
         ${c.github_project_verification ? getProjectVerificationHTML(c.github_project_verification) : ''}
+        ${c.github_api_usage ? getApiUsageHTML(c.github_api_usage) : ''}
         ${c.github_score_explanation ? getScoreExplanationHTML(c.github_score_explanation) : ''}
       </div>`;
     container.appendChild(card);

@@ -241,6 +241,7 @@ def _fetch_github_rest(username: str) -> dict:
                 return None
             if resp.status_code != 200:
                 return None
+            increment_hourly_api_calls(username)
             return resp.json()
         except Exception as e:
             print(f"  → [GitHub REST] Error fetching {url}: {e}")
@@ -512,6 +513,7 @@ def fetch_repo_commit_activity(
             return result
 
         _track_rate_limit(data)
+        increment_hourly_api_calls(owner)
 
         repo = data.get("data", {}).get("repository")
         if not repo:
