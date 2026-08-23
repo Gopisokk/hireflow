@@ -155,6 +155,28 @@ _RATE_LIMIT_STATS = {
     "last_reset": None,
 }
 
+_HOURLY_API_CALLS = {}
+
+def get_hourly_api_calls(username: str) -> int:
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    hour_key = now.strftime("%Y-%m-%d-%H")
+    if username not in _HOURLY_API_CALLS:
+        return 0
+    if _HOURLY_API_CALLS[username]["hour"] != hour_key:
+        return 0
+    return _HOURLY_API_CALLS[username]["count"]
+
+def increment_hourly_api_calls(username: str) -> None:
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    hour_key = now.strftime("%Y-%m-%d-%H")
+    if username not in _HOURLY_API_CALLS:
+        _HOURLY_API_CALLS[username] = {"hour": hour_key, "count": 0}
+    if _HOURLY_API_CALLS[username]["hour"] != hour_key:
+        _HOURLY_API_CALLS[username] = {"hour": hour_key, "count": 0}
+    _HOURLY_API_CALLS[username]["count"] += 1
+
 
 def mask_github_token(token: str) -> str:
     """Mask a GitHub PAT for safe logging / display (e.g. ghp_1234...abcd)."""
@@ -372,6 +394,7 @@ def fetch_github_profile(username: str, token: str) -> dict:
         raise RuntimeError(f"GitHub GraphQL errors: {msgs}")
 
     _track_rate_limit(data)
+    increment_hourly_api_calls(username)
 
     user = data.get("data", {}).get("user")
     if user is None:
@@ -1375,184 +1398,30 @@ def score_collaboration_profile(data: dict) -> float:
 # ──────────────────────────────────────────────────────────────────────────────
 
 FACTOR_REGISTRY: dict[str, callable] = {
-    # Profile Credibility
-    "account_age":              score_account_age,
-    "profile_completeness":     score_profile_completeness,
-    "hireable_flag":            score_hireable_flag,
-    "organization_memberships": score_organization_memberships,
-    "email_verified":           score_email_verified,
-    # Contribution Activity
-    "active_days":              score_active_days,
-    "total_commits":            score_total_commits,
-    "longest_streak":           score_longest_streak,
-    "current_streak":           score_current_streak,
-    "contribution_consistency": score_contribution_consistency,
-    "weekend_activity":         score_weekend_activity,
-    "recent_activity":          score_recent_activity,
-    "pr_contributions":         score_pr_contributions,
-    # Repository Authenticity
-    "fork_ratio":               score_fork_ratio,
-    "original_repos":           score_original_repos,
-    "fork_detection":           score_fork_detection,
-    "commit_authorship":        score_commit_authorship,    # FIXED: real login check
-    "first_commit_date":        score_first_commit_date,
-    "collaboration_profile":    score_collaboration_profile, # MERGED: sole+multi
-    # Code Quality Signals
-    "readme_quality":           score_readme_quality,
-    "has_tests":                score_has_tests,
-    "ci_cd":                    score_ci_cd,
-    "repo_topics":              score_repo_topics,
-    "avg_commits_per_repo":     score_avg_commits_per_repo,
-    "issue_pr_activity":        score_issue_pr_activity,
-    # Skill Verification
-    "language_match":           score_language_match,
-    "language_depth":           score_language_depth,
-    "language_diversity":       score_language_diversity,
-    "primary_language_match":   score_primary_language_match,
-    "tech_stack_alignment":     score_tech_stack_alignment,
-    # Resume Cross-Reference
-    "project_exists":           score_project_exists,
     "project_fuzzy_match":      score_project_fuzzy_match,
-    "readme_resume_alignment":  score_readme_resume_alignment,
-    "project_age_vs_experience":score_project_age_vs_experience,  # FIXED: commit-density
+    "fork_detection":           score_fork_detection,
+    "commit_authorship":        score_commit_authorship,
+    "active_days":              score_active_days,
     "tech_in_repo_matches_resume": score_tech_in_repo_matches_resume,
-    # Social Proof
-    "stars_received":           score_stars_received,
-    "forks_received":           score_forks_received,
-    "open_source_contributions":score_open_source_contributions,
-    "pinned_repo_quality":      score_pinned_repo_quality,
 }
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Weighted Group Scoring
-# ──────────────────────────────────────────────────────────────────────────────
-# The 5 evidence groups and their weights for the final GitHub score.
-# Rationale:
-#   40% — Project authenticity is the core question: did the candidate
-#          actually build what they claim on their resume?
-#   25% — Development history proves sustained, real work over time.
-#   20% — Technical evidence confirms the claimed tech stack is real.
-#   10% — Repository quality shows engineering discipline.
-#    5% — Social signals (stars, forks, hireable) are weak proxies;
-#          a student with 0 stars and 4 strong original projects is
-#          still excellent, so these should barely affect the score.
-
 GITHUB_GROUP_WEIGHTS: dict[str, float] = {
-    "Project Authenticity":   0.40,
-    "Development History":    0.25,
-    "Technical Evidence":     0.20,
-    "Repository Quality":     0.10,
-    "Social Context":         0.05,
+    "Repository Name Match":    0.40,
+    "Fork / Originality":       0.25,
+    "Candidate Authorship":     0.20,
+    "Development History":      0.10,
+    "Technology Consistency":   0.05,
 }
 
 GITHUB_FACTOR_GROUPS: dict[str, list[str]] = {
-    "Project Authenticity": [
-        "project_exists",
-        "project_fuzzy_match",
-        "readme_resume_alignment",
-        "fork_detection",
-        "original_repos",
-        "fork_ratio",
-        "tech_in_repo_matches_resume",
-        "collaboration_profile",
-    ],
-    "Development History": [
-        "commit_authorship",
-        "total_commits",
-        "active_days",
-        "avg_commits_per_repo",
-        "longest_streak",
-        "current_streak",
-        "contribution_consistency",
-        "project_age_vs_experience",
-    ],
-    "Technical Evidence": [
-        "language_match",
-        "language_depth",
-        "language_diversity",
-        "primary_language_match",
-        "tech_stack_alignment",
-    ],
-    "Repository Quality": [
-        "readme_quality",
-        "has_tests",
-        "ci_cd",
-        "repo_topics",
-        "issue_pr_activity",
-        "first_commit_date",
-    ],
-    "Social Context": [
-        "account_age",
-        "profile_completeness",
-        "hireable_flag",
-        "organization_memberships",
-        "email_verified",
-        "stars_received",
-        "forks_received",
-        "open_source_contributions",
-        "pinned_repo_quality",
-        "recent_activity",
-        "weekend_activity",
-        "pr_contributions",
-    ],
+    "Repository Name Match":    ["project_fuzzy_match"],
+    "Fork / Originality":       ["fork_detection"],
+    "Candidate Authorship":     ["commit_authorship"],
+    "Development History":      ["active_days"],
+    "Technology Consistency":   ["tech_in_repo_matches_resume"],
 }
 
-# Legacy flat category map (kept for backward-compatible reporting)
-FACTOR_CATEGORIES: dict[str, list[str]] = {
-    "Profile Credibility": [
-        "account_age",
-        "profile_completeness",
-        "hireable_flag",
-        "organization_memberships",
-        "email_verified",
-    ],
-    "Contribution Activity": [
-        "active_days",
-        "total_commits",
-        "longest_streak",
-        "current_streak",
-        "contribution_consistency",
-        "weekend_activity",
-        "recent_activity",
-        "pr_contributions",
-    ],
-    "Repository Authenticity": [
-        "fork_ratio",
-        "original_repos",
-        "fork_detection",
-        "commit_authorship",
-        "first_commit_date",
-        "collaboration_profile",
-    ],
-    "Code Quality Signals": [
-        "readme_quality",
-        "has_tests",
-        "ci_cd",
-        "repo_topics",
-        "avg_commits_per_repo",
-        "issue_pr_activity",
-    ],
-    "Skill Verification": [
-        "language_match",
-        "language_depth",
-        "language_diversity",
-        "primary_language_match",
-        "tech_stack_alignment",
-    ],
-    "Resume Cross-Reference": [
-        "project_exists",
-        "project_fuzzy_match",
-        "readme_resume_alignment",
-        "project_age_vs_experience",
-        "tech_in_repo_matches_resume",
-    ],
-    "Social Proof": [
-        "stars_received",
-        "forks_received",
-        "open_source_contributions",
-        "pinned_repo_quality",
-    ],
-}
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Factor Argument Dispatch
@@ -1696,12 +1565,7 @@ def run_github_verification(
         overall = 0.0
     overall = round(max(0.0, min(100.0, overall)), 1)
 
-    # ── Legacy flat category averages (for backward-compatible reporting) ────
-    category_scores: dict[str, float] = {}
-    for cat, members in FACTOR_CATEGORIES.items():
-        cat_vals = [factor_scores[m] * 10.0 for m in members if m in factor_scores]
-        if cat_vals:
-            category_scores[cat] = round(sum(cat_vals) / len(cat_vals), 1)
+
 
     # ── Explanation text ─────────────────────────────────────────────────────
     top_factors    = sorted(factor_scores.items(), key=lambda x: x[1], reverse=True)[:5]
@@ -1709,20 +1573,17 @@ def run_github_verification(
 
     lines = [
         f"GitHub verification for @{username}: {overall:.1f}/100",
-        f"Checked {len(factor_scores)} factors across 5 weighted groups.",
+        f"Checked {len(factor_scores)} core authenticity factors.",
+        f"API Calls Used (this hour): {get_hourly_api_calls(username)}",
         "",
-        "Group scores (weighted):",
+        "Evidence Breakdown:",
     ]
     for g, w in GITHUB_GROUP_WEIGHTS.items():
         gs = group_scores.get(g, 0.0)
         lines.append(f"  • {g}: {gs:.1f}/100  (weight {int(w*100)}%)")
     lines.append("")
-    lines.append("Top factor strengths:")
-    for fname, val in top_factors:
-        lines.append(f"  • {fname}: {val:.1f}/10")
-    lines.append("")
-    lines.append("Factors with lowest scores:")
-    for fname, val in bottom_factors:
+    lines.append("Factor Scores:")
+    for fname, val in sorted(factor_scores.items(), key=lambda x: x[1], reverse=True):
         lines.append(f"  • {fname}: {val:.1f}/10")
 
     explanation = "\n".join(lines)
@@ -1732,7 +1593,7 @@ def run_github_verification(
         "factors_checked": list(factor_scores.keys()),
         "factor_scores":   factor_scores,
         "group_scores":    group_scores,
-        "category_scores": category_scores,     # legacy flat categories
+        "api_calls_this_hour": get_hourly_api_calls(username),
         "explanation":     explanation,
         "username":        username,
     }

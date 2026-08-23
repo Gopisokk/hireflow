@@ -349,6 +349,8 @@ def run_search(
                     "final_score":     composite,   # DB final_score = composite
                     "github_details":  gh_result.get("group_scores", gh_result.get("category_scores", {})),
                     "project_verif":   proj_verif,
+                    "github_project_verification": proj_verif,
+                    "github_score_explanation": gh_result.get("explanation", ""),
                 }
                 update_github(conn, s["roll_number"], gh_data)
                 s.update(gh_data)
