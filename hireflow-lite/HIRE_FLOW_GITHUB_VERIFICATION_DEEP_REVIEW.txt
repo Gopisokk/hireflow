@@ -1,0 +1,648 @@
+================================================================================
+HIREFLOW-LITE — GITHUB VERIFICATION + PROJECT AUTHENTICITY DEEP REVIEW
+================================================================================
+
+Purpose
+-------
+This document is the project-review companion focused specifically on the GitHub
+verification work added after the original deep-dive documents were written.
+It covers the current architecture, the reasoning behind the project-level
+verification model, the changes made for JD Search, API-usage tracking, UI behavior,
+limitations, and difficult viva/review questions.
+
+This document MUST distinguish two different measurements:
+
+1. GLOBAL GITHUB SCORE
+   Measures the breadth of publicly available GitHub evidence about a candidate.
+   The existing global scoring framework remains separate.
+
+2. PROJECT VERIFICATION
+   Measures how strongly a claimed resume project can be cross-referenced with a
+   candidate's GitHub repositories and development evidence.
+
+The project-verification layer is not a plagiarism detector and cannot prove that
+code was never copied. It reports evidence and confidence.
+
+================================================================================
+1. WHAT CHANGED IN THE RECENT GITHUB WORK
+================================================================================
+
+The recent GitHub work introduced three major product changes.
+
+A. Quick Score project verification
+-----------------------------------
+Quick Score now exposes a dedicated github_project_verification result containing:
+- resume_project_count
+- github_matched_project_count
+- verified_project_count
+- uncertain_project_count
+- unverified_project_count
+- candidate_authored_project_count
+- original_repo_project_count
+- high_upload_risk_project_count
+- project_coverage_percent
+- project_verification_percent
+- average_project_authenticity_score
+- per-project evidence records
+
+This makes project verification visible instead of hiding it inside a single GitHub
+score.
+
+B. JD Search project verification
+---------------------------------
+The same project-verification structure is now enriched into JD Search candidate
+results so every candidate can display GitHub project evidence, rather than only a
+standalone Quick Score candidate.
+
+The design principle is reuse:
+Quick Score and JD Search should use the same project-verification engine and the
+same result schema instead of maintaining two competing implementations.
+
+C. GitHub API usage tracking
+----------------------------
+The GitHub verifier tracks successful GitHub network requests in an hourly bucket.
+The UI can show usage for each candidate as:
+
+GitHub API Usage
+X / 60 calls this hour
+Y remaining
+
+The current tracker is in-memory and keyed by GitHub username. The counter resets
+when the UTC hour bucket changes.
+
+This is an application-level usage counter for requests performed by the verifier;
+it is not a replacement for GitHub's own authoritative rate-limit headers.
+
+================================================================================
+2. CURRENT PROJECT AUTHENTICITY MODEL
+================================================================================
+
+The project-level authenticity model was simplified to five high-value signals.
+
+1. Repository Name Match — 40%
+2. Fork / Originality — 25%
+3. Candidate Authorship — 20%
+4. Development History — 10%
+5. Technology Consistency — 5%
+
+Total = 100%
+
+The weights are intentionally explainable.
+
+Repository name match has the highest weight because the first task is to determine
+whether a GitHub repository plausibly corresponds to the project named on the resume.
+
+Fork/originality is the second-strongest signal because a repository that is itself
+marked as a fork provides weaker evidence of independent project creation.
+
+Candidate authorship checks whether the candidate appears in commit history and how
+much of the repository's observed commit activity is attributable to that account.
+
+Development history distinguishes sustained work from a one-time upload.
+
+Technology consistency checks whether the technologies claimed for the resume project
+are visible in repository language/topic evidence.
+
+Important:
+A strong repository-name match does NOT by itself mean VERIFIED.
+It identifies the candidate repository; the remaining evidence determines confidence.
+
+================================================================================
+3. WHY THE OLD LARGE FACTOR LIST WAS REDUCED
+================================================================================
+
+The earlier global GitHub framework contains many credibility factors. Many of them
+are useful for profile-level context, but they do not directly answer the project
+question.
+
+Low-value signals for project authenticity include:
+- stars received
+- forks received
+- follower/popularity signals
+- profile completeness
+- hireable flag
+- organization membership count
+- public email presence
+- weekend activity
+- contribution streaks
+- account age
+- pinned repository popularity
+
+A student can have an excellent project while having zero stars or zero followers.
+Those social signals therefore should not dominate the answer to:
+“Did this candidate provide GitHub evidence for this claimed project?”
+
+The simplified project model improves explainability and makes the viva answer easier:
+project verification is based on repository identity + ownership/originality + authorship
++ development history + technology evidence.
+
+================================================================================
+4. PROJECT MATCHING — HOW A CLAIMED PROJECT IS FOUND
+================================================================================
+
+For each resume project:
+
+Resume Project
+   |
+   v
+Normalize project name
+   |
+   v
+Compare candidate GitHub repositories
+   |
+   +--> normalized/exact name match
+   +--> token/fuzzy name similarity
+   +--> semantic similarity as supporting evidence
+   |
+   v
+Select strongest evidence-supported repository
+   |
+   v
+Collect authenticity evidence
+
+Normalization should make variants such as:
+
+HireFlow
+hire-flow
+hire_flow
+hireflow
+
+more comparable.
+
+Semantic similarity is useful when a resume project and repository use related wording,
+but it should not be the only identity signal. A random repository should not become a
+project match merely because a README happens to use generic words like “AI”, “Python”,
+or “web”.
+
+================================================================================
+5. WHAT MAKES A PROJECT VERIFIED?
+================================================================================
+
+The active project verifier uses the existing multi-signal status concept.
+
+VERIFIED:
+- project authenticity score >= 55
+- semantic similarity >= 0.35
+
+UNCERTAIN:
+- project authenticity score >= 30
+- semantic similarity >= 0.20
+
+UNVERIFIED:
+- everything else
+
+These thresholds should be explained as operational decision boundaries, not as a
+scientific proof of authorship.
+
+Example:
+
+Resume project: HireFlow
+Repository: hireflow
+Strong name match
+Not a fork
+Candidate authored commits
+47 commits
+19 active days
+FastAPI/Python evidence
+
+This is strong evidence consistent with authentic development.
+
+By contrast:
+
+Resume project: SmartVault
+Repository: similarly named repo
+Very weak semantic match
+Candidate not observed as an author
+Only one large upload commit
+
+This should remain uncertain/unverified even if the repository name is close.
+
+================================================================================
+6. FORK / CLONING / UPLOAD-RISK EXPLANATION
+================================================================================
+
+A GitHub repository's isFork flag indicates whether GitHub recognizes it as a fork.
+
+If isFork = true:
+The system should say that this weakens evidence of independent project creation.
+
+It should NOT say:
+“the candidate plagiarized the project.”
+
+Similarly, upload-risk signals such as:
+- one large commit
+- <=2 commits
+- timestamp clustering
+- bulk upload patterns
+- lack of iterative development
+
+are risk indicators only.
+
+They are useful because an independently developed project often leaves a development
+history, but a short hackathon project or externally developed private work can also
+produce a small history.
+
+Therefore the correct academic statement is:
+
+“The system estimates project authenticity from observable GitHub evidence. It does
+not prove that the code was never copied from another source.”
+
+================================================================================
+7. CANDIDATE AUTHORSHIP
+================================================================================
+
+Candidate authorship checks whether the candidate's GitHub login appears among commit
+authors for the matched repository.
+
+Important signals include:
+- candidate_is_author
+- candidate commit count
+- candidate commit ratio
+
+A candidate with 45 of 50 observed commits provides stronger authorship evidence than
+a candidate whose account is not present in the repository's commit history.
+
+Commit ratio is evidence, not proof of sole ownership. A genuine team project can
+have many contributors.
+
+================================================================================
+8. DEVELOPMENT HISTORY
+================================================================================
+
+Development history intentionally stays compact.
+
+Main signals:
+- total commits
+- active days
+- development span
+
+Why not use dozens of streak and contribution factors?
+Because those signals describe overall GitHub activity rather than the specific project.
+
+Example:
+
+Repository A:
+1 commit
+0 meaningful active-day spread
+
+Repository B:
+47 commits
+19 active days
+92-day development span
+
+Repository B gives stronger evidence of sustained engineering activity.
+
+================================================================================
+9. TECHNOLOGY CONSISTENCY
+================================================================================
+
+Technology evidence compares project technologies extracted from the resume with
+repository evidence such as:
+- primary language
+- repository languages
+- repository topics
+
+Example:
+
+Resume project:
+Python, FastAPI, PostgreSQL
+
+Repository evidence:
+Python, FastAPI, PostgreSQL
+
+This is positive consistency evidence.
+
+Missing technology evidence should reduce confidence, but it should not automatically
+prove that the project is fake. A repository can use a technology without exposing it
+through a simple primary-language field.
+
+================================================================================
+10. PROJECT COVERAGE VS PROJECT VERIFICATION
+================================================================================
+
+These metrics have different definitions.
+
+Project Coverage %
+-------------------
+matched GitHub projects / resume projects * 100
+
+Project Verification %
+----------------------
+verified projects / resume projects * 100
+
+Example:
+
+Resume projects = 3
+GitHub matched = 3
+Verified = 1
+Uncertain = 2
+Unverified = 0
+
+Coverage = 100%
+Verification = 33.3%
+
+The core accounting invariant is:
+
+verified + uncertain + unverified = total resume projects
+
+This distinction is important in a viva because:
+“a repository match” and “credible project verification” are not the same thing.
+
+================================================================================
+11. GLOBAL GITHUB SCORE VS PROJECT VERIFICATION
+================================================================================
+
+GLOBAL GITHUB SCORE
+--------------------
+Answers:
+“How much GitHub evidence is available about this candidate overall?”
+
+PROJECT VERIFICATION
+--------------------
+Answers:
+“How much evidence supports the candidate's claimed resume projects?”
+
+They should be shown separately in the UI.
+
+A candidate can therefore have:
+
+Global GitHub Score = 64/100
+Project Coverage = 100%
+Project Verification = 33.3%
+
+This is not contradictory.
+
+The candidate can have GitHub repositories corresponding to all three resume projects,
+while only one meets the stronger authenticity threshold.
+
+The previous global factor framework remains separate from the simplified project-level
+five-factor model.
+
+================================================================================
+12. JD SEARCH ENRICHMENT
+================================================================================
+
+The JD Search pipeline remains the ATS ranking pipeline first.
+
+Conceptually:
+
+JD
+ |
+ v
+MiniLM embedding + FTS5/BM25
+ |
+ v
+RRF retrieval
+ |
+ v
+ATS scoring
+ |
+ v
+Shortlisted candidates
+ |
+ v
+GitHub enrichment
+ |
+ +--> global GitHub score
+ +--> project verification
+ +--> API usage information
+ |
+ v
+Final candidate result
+
+GitHub verification should be treated as an enrichment stage, not a replacement for
+ATS ranking.
+
+Every candidate result may contain:
+- github_score
+- github_project_verification
+- github_score_explanation
+- github_api_usage
+
+Candidates without usable GitHub information should not disappear from the ATS results.
+
+================================================================================
+13. API USAGE TRACKING
+================================================================================
+
+The verifier exposes a per-username hourly counter.
+
+Conceptual result:
+
+"github_api_usage": {
+  "calls_used_this_hour": 12,
+  "hourly_limit": 60,
+  "remaining_calls": 48
+}
+
+The UI displays:
+
+GitHub API Usage
+12 / 60 calls this hour
+48 remaining
+
+The counter is an in-memory application metric and resets on the UTC hour boundary.
+A server restart also resets the in-memory counter.
+
+This should be described in interviews as:
+“an application-level request counter for the GitHub calls made by the verifier during
+the current hourly bucket.”
+
+Do not claim it is a historical billing system or a replacement for GitHub's own
+rate-limit API.
+
+================================================================================
+14. UI CHANGES FROM THE RECENT PR
+================================================================================
+
+Quick Score now shows:
+- Global GitHub score
+- score explanation
+- GitHub Project Verification summary
+- per-project evidence cards
+- project status and authenticity score
+
+JD Search now reuses the same project-verification structure for candidate cards.
+
+The left sidebar Architecture flow was removed from the UI because it was redundant
+with the project documentation and consumed screen space in the operational dashboard.
+
+The important review-facing UI information is now the evidence itself:
+
+GitHub Score
+Project Coverage
+Project Verification
+Verified / Uncertain / Unverified
+Per-project evidence
+API usage
+
+================================================================================
+15. END-TO-END EXAMPLE
+================================================================================
+
+Candidate claims 3 projects:
+1. HireFlow
+2. AgentRefine
+3. SmartVault
+
+GitHub matching produces:
+
+HireFlow
+- repository: hireflow
+- name match: strong
+- fork: no
+- candidate author: yes
+- sustained history: yes
+- technologies: Python/FastAPI
+- score: 86
+- status: VERIFIED
+
+AgentRefine
+- plausible repository match
+- some evidence
+- insufficient authenticity strength
+- score: 31
+- status: UNCERTAIN
+
+SmartVault
+- weak project evidence
+- score: 22
+- status: UNVERIFIED
+
+Aggregate:
+Resume projects = 3
+Matched = 3/3
+Verified = 1
+Uncertain = 1
+Unverified = 1
+Coverage = 100%
+Verification = 33.3%
+
+The UI should explain WHY these statuses differ.
+
+================================================================================
+16. HARD REVIEW / VIVA QUESTIONS
+================================================================================
+
+Q1. Is your GitHub project verifier a plagiarism detector?
+A.
+No. It is an evidence-based project authenticity assessment. GitHub metadata can show
+fork status, authorship and development history, but it cannot prove that code was
+never copied from elsewhere.
+
+Q2. Why is repository name the largest factor at 40%?
+A.
+The first job is project identity. We need to determine which repository plausibly
+corresponds to the claimed resume project. Semantic evidence and metadata are then
+used to decide whether that repository provides strong authenticity evidence.
+
+Q3. Why is a fork penalized?
+A.
+A GitHub fork is direct evidence that the repository originates from another GitHub
+repository. That does not prove misconduct, but it weakens the claim that the
+candidate independently originated the repository.
+
+Q4. What if it is a team project?
+A.
+Commit authorship is therefore treated as evidence, not exclusive ownership. A team
+project can have multiple legitimate contributors, so commit ratio should be interpreted
+with project context rather than as a binary ownership proof.
+
+Q5. Why not use stars and followers?
+A.
+Those are popularity signals, not direct evidence that the candidate built the project.
+A student can have a technically strong project with zero stars.
+
+Q6. Why keep the global GitHub score if you already have project verification?
+A.
+They answer different questions. The global score measures overall public GitHub
+activity and profile evidence; the project verifier cross-references specific resume
+claims.
+
+Q7. Why not use only exact repository-name matching?
+A.
+Candidates often use naming variations or different repository titles. Fuzzy and semantic
+signals improve recall, but name similarity remains the primary project identity signal.
+
+Q8. What happens if the repo name is completely different?
+A.
+Semantic evidence can still identify a plausible project if the README and description
+align strongly, but the project should not become verified solely from generic semantic
+similarity.
+
+Q9. Can your verifier work without a GitHub token?
+A.
+The standalone/Quick Score path can use GitHub's unauthenticated public API limits.
+The bulk JD Search path has historically had stricter eligibility depending on how
+candidate credentials are supplied. The important point is that rate limits and token
+availability affect the amount of GitHub evidence that can be fetched.
+
+Q10. How does the system handle GitHub rate limits?
+A.
+It caches GitHub data, avoids unnecessary API calls, and now reports an application-level
+hourly usage counter per candidate. The production system should additionally rely on
+GitHub's actual rate-limit headers for authoritative remaining capacity.
+
+Q11. Why does a candidate sometimes get a low GitHub score even with a good project?
+A.
+The global GitHub score is not a “developer quality” score. It reflects the amount of
+publicly available evidence under the global scoring framework. A private or relatively
+inactive account can have a moderate score even when a specific project has strong
+project-level evidence.
+
+Q12. What is the difference between coverage 100% and verification 33.3%?
+A.
+Coverage says all three resume projects had plausible GitHub matches. Verification says
+only one of those three crossed the stronger authenticity threshold.
+
+Q13. What would you improve next?
+A.
+I would persist the API-usage metrics, use GitHub rate-limit headers as the authoritative
+source, improve repository-content inspection, add stronger code-level similarity
+checks for suspicious projects, and add evaluation datasets for threshold calibration.
+
+Q14. Why not inspect every line of every repository?
+A.
+It is computationally expensive and can require many GitHub requests. A staged verifier
+is more practical: identify likely repositories first, then inspect deeper evidence only
+for promising matches.
+
+Q15. What is the most important limitation of your project verifier?
+A.
+It only sees public GitHub evidence available to the API. Private work, deleted history,
+mirrors, external repositories and copied code that is not represented in GitHub metadata
+can escape detection.
+
+================================================================================
+17. WHAT TO SAY IN THE FINAL PROJECT REVIEW
+================================================================================
+
+Use this concise explanation:
+
+“HireFlow separates candidate fit from candidate evidence. The ATS ranking combines
+BM25 lexical retrieval, MiniLM semantic retrieval and an evidence-based ATS score.
+The GitHub layer is an enrichment stage. At the profile level, the existing GitHub
+verifier measures public activity evidence. At the project level, we cross-reference
+resume project claims with GitHub repositories using five explainable signals:
+repository-name match, fork/originality, candidate authorship, development history and
+technology consistency. The system reports verified, uncertain and unverified projects
+rather than claiming absolute proof of originality.”
+
+================================================================================
+18. CHANGE HISTORY TO REMEMBER
+================================================================================
+
+Recent implementation work introduced:
+- Quick Score project verification summary
+- JD Search project verification for every candidate
+- structured GitHub score explanation
+- hourly GitHub API usage display
+- simplified five-factor project authenticity scoring
+- removal of the Architecture sidebar from the operational UI
+
+The important architectural decision was to keep the existing global GitHub score
+separate from the simplified project-level authenticity model.
+
+================================================================================
+END OF DOCUMENT
+================================================================================
