@@ -606,6 +606,31 @@ input::placeholder,textarea::placeholder{color:var(--border-dark)}
               <div style="font-size:11px;color:var(--text-3);margin-top:8px" id="gh-err-msg"></div>
             </div>
 
+            <!-- ── GitHub Score Explanation ── -->
+            <div id="qs-gh-explanation" style="display:none;margin-top:12px;padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r)">
+              <div class="section-title" style="margin-bottom:8px">Why This GitHub Score?</div>
+              <div id="gh-expl-note" style="font-size:11px;color:var(--text-3);margin-bottom:8px;font-style:italic"></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                <div>
+                  <div style="font-size:10px;font-weight:700;color:var(--green);letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px">Strong Evidence</div>
+                  <div id="gh-expl-strong" style="font-size:11px;color:var(--text-2)"></div>
+                </div>
+                <div>
+                  <div style="font-size:10px;font-weight:700;color:var(--yellow);letter-spacing:.5px;text-transform:uppercase;margin-bottom:4px">Reducing Factors</div>
+                  <div id="gh-expl-reduced" style="font-size:11px;color:var(--text-2)"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- ── Project Verification Panel ── -->
+            <div id="qs-proj-verif" style="display:none;margin-top:12px">
+              <div class="section-title" style="margin-bottom:8px">GitHub Project Verification</div>
+              <!-- Summary stats grid -->
+              <div id="proj-verif-stats" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px"></div>
+              <!-- Per-project cards -->
+              <div id="proj-verif-cards"></div>
+            </div>
+
             <div class="divider"></div>
             <div class="section-title">Recommendation</div>
             <div id="qs-recommendation" style="font-size:12px;color:var(--text-2)"></div>
@@ -990,6 +1015,8 @@ function renderQuickScore(data) {
 
   // GitHub
   renderGitHubResult(data.github, data.github_username, data.github_url);
+  renderProjectVerification(data.github_project_verification);
+  renderGitHubScoreExplanation(data.github_score_explanation);
 }
 
 function renderGitHubResult(gh, username, ghUrl) {
@@ -1048,6 +1075,102 @@ function scoreBg(s) {
   if (s >= 55) return '#f3e5f5';
   if (s >= 40) return '#fff3e0';
   return '#ffebee';
+}
+
+// ── Render GitHub Project Verification ───────────────────────────────────────────
+function renderProjectVerification(pv) {
+  const panel = document.getElementById('qs-proj-verif');
+  if (!pv) { panel.style.display = 'none'; return; }
+  panel.style.display = 'block';
+
+  // Summary stats
+  const stats = document.getElementById('proj-verif-stats');
+  const statItems = [
+    ['Resume Projects',    pv.resume_project_count || 0, ''],
+    ['GitHub Matched',     `${pv.github_matched_project_count || 0}/${pv.resume_project_count || 0}`, ''],
+    ['Verified',           pv.verified_project_count || 0, 'var(--green)'],
+    ['Uncertain',          pv.uncertain_project_count || 0, 'var(--yellow)'],
+    ['Unverified',         pv.unverified_project_count || 0, 'var(--red)'],
+    ['Coverage %',         (pv.project_coverage_percent || 0) + '%', ''],
+    ['Verification %',     (pv.project_verification_percent || 0) + '%', ''],
+    ['Avg Auth. Score',    (pv.average_project_authenticity_score || 0).toFixed(1), ''],
+    ['Upload Risk High',   pv.high_upload_risk_project_count || 0, pv.high_upload_risk_project_count > 0 ? 'var(--red)' : ''],
+  ];
+  stats.innerHTML = statItems.map(([label, val, col]) => `
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:8px;text-align:center">
+      <div style="font-size:16px;font-weight:700;color:${col || 'var(--text)'}">${val}</div>
+      <div style="font-size:10px;color:var(--text-3);margin-top:2px">${label}</div>
+    </div>`).join('');
+
+  // Per-project cards
+  const cards = document.getElementById('proj-verif-cards');
+  const projects = pv.projects || [];
+  if (!projects.length) {
+    cards.innerHTML = '<div style="font-size:11px;color:var(--text-3)">No project verification data available.</div>';
+    return;
+  }
+
+  const statusColors = { verified: 'var(--green)', uncertain: 'var(--yellow)', unverified: 'var(--red)' };
+  const statusBg     = { verified: 'var(--green-bg)', uncertain: 'var(--yellow-bg)', unverified: 'var(--red-bg)' };
+
+  cards.innerHTML = projects.map(p => {
+    const status = p.status || 'unverified';
+    const col    = statusColors[status] || 'var(--text-3)';
+    const bg     = statusBg[status] || 'var(--bg)';
+    const techList = (p.technology_evidence || []).join(', ') || '—';
+    const riskCol  = p.upload_risk === 'high' ? 'var(--red)' : p.upload_risk === 'medium' ? 'var(--yellow)' : 'var(--green)';
+    const flags    = (p.risk_flags || []).join(', ') || 'None';
+
+    return `
+    <div style="border:1px solid var(--border);border-radius:var(--r);margin-bottom:8px;overflow:hidden">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:${bg};cursor:pointer" onclick="this.nextElementSibling.classList.toggle('open')">
+        <div>
+          <span style="font-size:12px;font-weight:700;color:var(--text)">${p.claimed_project || '—'}</span>
+          <span style="font-size:10px;font-weight:700;margin-left:8px;color:${col};text-transform:uppercase;letter-spacing:.5px">${status}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="font-size:13px;font-weight:700;color:${col}">${(p.project_score || 0).toFixed(0)}/100</span>
+          <span style="font-size:10px;color:var(--text-3)">${p.confidence || ''}</span>
+        </div>
+      </div>
+      <div style="display:none;padding:10px 12px;font-size:11px;background:var(--surface);border-top:1px solid var(--border)" class="">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px">
+          <div><strong>Repository:</strong> ${p.matched_repo || '—'}</div>
+          <div><strong>Similarity:</strong> ${((p.similarity||0)*100).toFixed(0)}%</div>
+          <div><strong>Candidate Authored:</strong> ${p.candidate_is_author ? '&#x2713; Yes' : '&#x2717; Not confirmed'}</div>
+          <div><strong>Fork:</strong> ${p.is_fork === null ? '—' : p.is_fork ? 'Yes (forked repo)' : 'No (original repo)'}</div>
+          <div><strong>Commits:</strong> ${p.total_commits || 0}</div>
+          <div><strong>Active Days:</strong> ${p.active_days || 0}</div>
+          <div><strong>Dev Span:</strong> ${p.development_span_days || 0} days</div>
+          <div><strong>Commit Freq:</strong> ${(p.commit_frequency || 0).toFixed(2)}/day</div>
+          <div><strong>Tech Evidence:</strong> ${techList}</div>
+          <div><strong>Tech Score:</strong> ${p.technology_evidence_score || 0}/100</div>
+          <div><strong>README Sim:</strong> ${((p.readme_similarity||0)*100).toFixed(0)}%</div>
+          <div><strong>Upload Risk:</strong> <span style="color:${riskCol}">${p.upload_risk || 'unknown'}</span></div>
+        </div>
+        ${p.risk_flags && p.risk_flags.length ? `<div style="margin-top:6px;color:var(--yellow)"><strong>Risk Flags:</strong> ${flags}</div>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ── Render GitHub Score Explanation ────────────────────────────────────────
+function renderGitHubScoreExplanation(expl) {
+  const panel = document.getElementById('qs-gh-explanation');
+  if (!expl) { panel.style.display = 'none'; return; }
+  panel.style.display = 'block';
+
+  document.getElementById('gh-expl-note').textContent = expl.note || '';
+
+  const strong = (expl.strong_evidence || []);
+  document.getElementById('gh-expl-strong').innerHTML = strong.length
+    ? strong.map(s => `<div style="margin-bottom:2px">&#x2713; ${s}</div>`).join('')
+    : '<span style="color:var(--text-3)">No strong signals detected</span>';
+
+  const reduced = (expl.reduced_score_reasons || []);
+  document.getElementById('gh-expl-reduced').innerHTML = reduced.length
+    ? reduced.map(s => `<div style="margin-bottom:2px">&darr; ${s}</div>`).join('')
+    : '<span style="color:var(--text-3)">No notable reducing factors</span>';
 }
 
 // ── Reset DB ──────────────────────────────────────────────────────────────────

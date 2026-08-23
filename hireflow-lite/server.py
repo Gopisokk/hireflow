@@ -440,12 +440,14 @@ async def quick_score(
         )
 
         # ── Step 4: GitHub verification (optional, no token required) ────
-        github_result = None
-        gh_username   = _extract_github_username(gh_url)
+        github_result              = None
+        github_project_verification = None
+        github_score_explanation    = None
+        gh_username                = _extract_github_username(gh_url)
 
         if gh_username:
             try:
-                from github_verifier import run_github_verification
+                from github_verifier import run_github_verification, fetch_github_profile
                 resume_project_names = [
                     p.get("project_name", "") for p in projects
                     if isinstance(p, dict) and p.get("project_name")
@@ -460,6 +462,47 @@ async def quick_score(
                 )
             except Exception as gh_exc:
                 github_result = {"error": str(gh_exc), "score": None}
+
+            # ── Step 4b: Project-level verification ─────────────────────
+            try:
+                from project_verifier import (
+                    verify_projects,
+                    build_project_verification_summary,
+                    normalize_resume_projects,
+                )
+                # Fetch or reuse GitHub profile for repos
+                try:
+                    gh_profile = fetch_github_profile(gh_username, github_token.strip() or "")
+                    gh_repos   = gh_profile.get("repositories", {}).get("nodes", [])
+                except Exception:
+                    gh_repos = []
+
+                # Normalize resume projects to unified schema
+                norm_projects = normalize_resume_projects(projects)
+
+                proj_results = verify_projects(
+                    resume_projects = norm_projects,
+                    github_repos    = gh_repos,
+                    device          = DEVICE,
+                    github_username = gh_username,
+                    github_token    = github_token.strip() or "",
+                )
+                github_project_verification = build_project_verification_summary(
+                    project_results      = proj_results,
+                    resume_project_count = len(norm_projects),
+                )
+            except Exception as pv_exc:
+                github_project_verification = {
+                    "error": str(pv_exc),
+                    "resume_project_count": len(projects),
+                    "projects": [],
+                }
+
+            # ── Step 4c: GitHub score explanation ───────────────────────
+            if github_result and isinstance(github_result, dict) and "score" in github_result:
+                github_score_explanation = _build_github_score_explanation(
+                    github_result, github_project_verification
+                )
 
         return {
             "name":            name,
@@ -486,7 +529,9 @@ async def quick_score(
             "education":       edu_list,
             "experience":      exp_list,
             "explanation":     result["explanation"],
-            "github":          github_result,
+            "github":                     github_result,
+            "github_project_verification": github_project_verification,
+            "github_score_explanation":    github_score_explanation,
             "parser_metadata": parsed.get("parser_metadata", {}),
         }
     except Exception as exc:
@@ -512,6 +557,84 @@ def _extract_github_username(url_or_username: str) -> str:
     if re.match(r"^[A-Za-z0-9._-]+$", s) and "/" not in s:
         return s
     return ""
+
+
+def _build_github_score_explanation(
+    github_result: dict,
+    proj_verification: dict | None,
+) -> dict:
+    """
+    Build a human-readable explanation of why the global GitHub score
+    is what it is. Surfaces positive and reducing factors.
+
+    This function is purely informational — it does NOT modify any score.
+    The GitHub score measures available public GitHub evidence, not overall
+    developer worth or skill level.
+    """
+    score = github_result.get("score") or 0
+    group_scores = github_result.get("group_scores") or github_result.get("category_scores") or {}
+
+    strong_evidence: list[str] = []
+    reduced_reasons: list[str] = []
+
+    # Evaluate group/category scores
+    THRESHOLD_STRONG = 65
+    THRESHOLD_WEAK   = 40
+    GROUP_LABELS = {
+        "profile":        "Profile completeness",
+        "activity":       "Contribution activity",
+        "code_quality":   "Code quality signals",
+        "collaboration":  "Open-source collaboration",
+        "projects":       "Repository depth",
+        "tech_stack":     "Technical stack alignment",
+        "language_match": "Language match with resume",
+    }
+    for key, label in GROUP_LABELS.items():
+        val = group_scores.get(key)
+        if val is None:
+            continue
+        if isinstance(val, dict):
+            val = val.get("score", val.get("value", 0))
+        try:
+            val = float(val)
+        except (TypeError, ValueError):
+            continue
+        if val >= THRESHOLD_STRONG:
+            strong_evidence.append(label)
+        elif val < THRESHOLD_WEAK:
+            reduced_reasons.append(label)
+
+    # Add project verification signals
+    if proj_verification and not proj_verification.get("error"):
+        vcount = proj_verification.get("verified_project_count", 0)
+        total  = proj_verification.get("resume_project_count", 0)
+        if total > 0:
+            if vcount >= total:
+                strong_evidence.append("All claimed projects have GitHub evidence")
+            elif vcount > 0:
+                strong_evidence.append(f"{vcount}/{total} claimed projects have GitHub evidence")
+            else:
+                reduced_reasons.append("No claimed projects could be matched to GitHub repositories")
+
+    # Common low-evidence signals from global result details
+    details = github_result.get("details") or github_result.get("breakdown") or {}
+    if details.get("total_stars", 1) == 0:
+        reduced_reasons.append("No stars received on public repositories")
+    if details.get("total_forks", 1) == 0:
+        reduced_reasons.append("No forks received on public repositories")
+    if details.get("org_count", 0) == 0:
+        reduced_reasons.append("No GitHub organization memberships")
+
+    return {
+        "score":                score,
+        "strong_evidence":      strong_evidence,
+        "reduced_score_reasons": reduced_reasons,
+        "note": (
+            "This score measures publicly available GitHub evidence, "
+            "not the candidate's overall development ability. "
+            "A lower score may simply reflect a private or inactive GitHub profile."
+        ),
+    }
 
 
 # ── GITHUB VERIFY (standalone) ────────────────────────────────────────────────

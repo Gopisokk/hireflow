@@ -314,23 +314,29 @@ def run_search(
 
                 # ── Project verification (multi-signal via project_verifier) ─
                 try:
-                    from project_verifier import verify_projects
+                    from project_verifier import (
+                        verify_projects,
+                        build_project_verification_summary,
+                        normalize_resume_projects,
+                    )
                     profile    = fetch_github_profile(username, token)
                     gh_repos   = profile.get("repositories", {}).get("nodes", [])
-                    resume_projs = [
-                        p if isinstance(p, dict) else {"name": str(p), "description": ""}
-                        for p in s.get("projects", [])
-                    ]
-                    proj_verif = verify_projects(
-                        resume_projects=resume_projs,
+                    # Normalize resume projects to unified schema (handles project_name/name keys)
+                    norm_projs = normalize_resume_projects(s.get("projects", []))
+                    proj_results = verify_projects(
+                        resume_projects=norm_projs,
                         github_repos=gh_repos,
                         device=DEVICE,
                         github_username=username,
                         github_token=token,
                     )
+                    proj_verif = build_project_verification_summary(
+                        project_results=proj_results,
+                        resume_project_count=len(norm_projs),
+                    )
                 except Exception as pv_exc:
                     print(f"  ⚠ project_verifier error for @{username}: {pv_exc}")
-                    proj_verif = []
+                    proj_verif = {"error": str(pv_exc), "projects": [], "resume_project_count": 0}
 
                 # ── SCORE INDEPENDENCE: never overwrite ats_score ────────────
                 # ats_score:      unchanged (measures JD-resume fit)
