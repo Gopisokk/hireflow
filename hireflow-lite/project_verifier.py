@@ -432,24 +432,35 @@ def verify_projects(
         else:
             status = "unverified"
 
+        # ── Build technology evidence list ──────────────────────────────
+        tech_evidence_list: list[str] = sorted(resume_techs & repo_langs) if resume_techs else []
+        tech_evidence_score = 0
+        if resume_techs:
+            overlap = len(resume_techs & repo_langs)
+            tech_evidence_score = min(100, int((overlap / len(resume_techs)) * 100))
+
         results.append({
-            "claimed_project":       project.get("name", "Unknown"),
-            "status":                status,
-            "project_score":         project_score,
-            "confidence":            confidence,
-            "matched_repo":          matched_repo_name,
-            "similarity":            round(best_sim, 4),
-            "is_fork":               is_fork,
-            "forked_from":           forked_from,
-            "total_commits":         total_commits,
-            "active_days":           active_days,
-            "development_span_days": development_span,
-            "last_pushed":           last_pushed,
-            "candidate_is_author":   candidate_is_author,
-            "candidate_commit_ratio":round(candidate_commit_ratio, 3),
-            "commit_frequency":      round(commit_frequency, 3),
-            "upload_risk":           upload_risk,
-            "risk_flags":            risk_flags,
+            "claimed_project":         project.get("name", "Unknown"),
+            "status":                  status,
+            "project_score":           project_score,
+            "confidence":              confidence,
+            "matched_repo":            matched_repo_name,
+            "similarity":              round(best_sim, 4),
+            "name_match_score":        round(name_fuzzy, 4),
+            "is_fork":                 is_fork,
+            "forked_from":             forked_from,
+            "total_commits":           total_commits,
+            "active_days":             active_days,
+            "development_span_days":   development_span,
+            "last_pushed":             last_pushed,
+            "candidate_is_author":     candidate_is_author,
+            "candidate_commit_ratio":  round(candidate_commit_ratio, 3),
+            "commit_frequency":        round(commit_frequency, 3),
+            "upload_risk":             upload_risk,
+            "risk_flags":              risk_flags,
+            "technology_evidence":     tech_evidence_list,
+            "technology_evidence_score": tech_evidence_score,
+            "readme_similarity":       round(readme_sim, 4),
         })
 
     # Print summary table
@@ -474,4 +485,115 @@ def verify_projects(
     )
 
     return results
+
+
+# ── Aggregate Summary Builder ─────────────────────────────────────────────────
+
+def build_project_verification_summary(
+    project_results: list[dict],
+    resume_project_count: int | None = None,
+) -> dict:
+    """
+    Build the aggregate `github_project_verification` response object
+    from the output of verify_projects().
+
+    This is the structured summary consumed by the API and UI. It answers:
+    "How many of this candidate's claimed projects have credible GitHub evidence?"
+
+    Parameters
+    ----------
+    project_results : list[dict]
+        Output from verify_projects().
+    resume_project_count : int, optional
+        Total projects on resume (may differ from len(project_results) if
+        verification was skipped for some).
+
+    Returns
+    -------
+    dict
+        Matches the `github_project_verification` API schema exactly.
+    """
+    n = resume_project_count if resume_project_count is not None else len(project_results)
+
+    verified_count   = sum(1 for r in project_results if r.get("status") == "verified")
+    uncertain_count  = sum(1 for r in project_results if r.get("status") == "uncertain")
+    unverified_count = sum(1 for r in project_results if r.get("status") == "unverified")
+
+    # "Matched" = has a matched_repo at all (even uncertain)
+    matched_count = sum(
+        1 for r in project_results if r.get("matched_repo") is not None
+    )
+
+    # Candidate authored = candidate_is_author True
+    authored_count = sum(1 for r in project_results if r.get("candidate_is_author"))
+
+    # Original repo = is_fork is False (not a fork)
+    original_count = sum(1 for r in project_results if r.get("is_fork") is False)
+
+    # High upload risk
+    high_risk_count = sum(1 for r in project_results if r.get("upload_risk") == "high")
+
+    # Coverage = at least matched (any status except no repo)
+    coverage_pct = round((matched_count / n) * 100, 1) if n > 0 else 0.0
+
+    # Verification = verified + uncertain (some positive evidence)
+    verification_pct = round(((verified_count + uncertain_count) / n) * 100, 1) if n > 0 else 0.0
+
+    scores = [r.get("project_score", 0.0) for r in project_results if r.get("project_score") is not None]
+    avg_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+
+    return {
+        "resume_project_count":            n,
+        "github_matched_project_count":    matched_count,
+        "verified_project_count":          verified_count,
+        "uncertain_project_count":         uncertain_count,
+        "unverified_project_count":        unverified_count,
+        "candidate_authored_project_count": authored_count,
+        "original_repo_project_count":     original_count,
+        "high_upload_risk_project_count":  high_risk_count,
+        "project_coverage_percent":        coverage_pct,
+        "project_verification_percent":    verification_pct,
+        "average_project_authenticity_score": avg_score,
+        "projects":                        project_results,
+    }
+
+
+def normalize_resume_projects(raw_projects: list) -> list[dict]:
+    """
+    Normalize resume project list to the format expected by verify_projects().
+
+    Handles both:
+      - Existing schema: {project_name, description, technologies, ...}
+      - Simple schema:   {name, description, ...}
+      - Plain strings:   "Project Name"
+
+    Returns list of dicts with at minimum 'name', 'description', 'technologies'.
+    """
+    normalized = []
+    for p in (raw_projects or []):
+        if isinstance(p, str):
+            normalized.append({"name": p, "description": "", "technologies": []})
+        elif isinstance(p, dict):
+            # Prefer 'project_name' (canonical resume schema), fall back to 'name'
+            name = (
+                p.get("project_name")
+                or p.get("name")
+                or p.get("title")
+                or ""
+            )
+            desc = p.get("description") or p.get("summary") or ""
+            techs = p.get("technologies") or p.get("tech_stack") or p.get("skills") or []
+            if isinstance(techs, str):
+                techs = [t.strip() for t in techs.split(",") if t.strip()]
+            normalized.append({
+                "name":         name,
+                "description":  desc,
+                "technologies": techs,
+                # Pass through extra fields
+                "url":          p.get("url") or p.get("link") or "",
+                "start_date":   p.get("start_date") or "",
+                "end_date":     p.get("end_date") or "",
+                "confidence":   p.get("confidence") or "",
+            })
+    return normalized
 
