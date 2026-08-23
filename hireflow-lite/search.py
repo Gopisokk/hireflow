@@ -350,7 +350,12 @@ def run_search(
                     "github_details":  gh_result.get("group_scores", gh_result.get("category_scores", {})),
                     "project_verif":   proj_verif,
                     "github_project_verification": proj_verif,
-                    "github_score_explanation": gh_result.get("explanation", ""),
+                    "github_api_usage": {
+                        "calls_used_this_hour": gh_result.get("api_calls_this_hour", 0),
+                        "hourly_limit": 60,
+                        "remaining_calls": max(0, 60 - gh_result.get("api_calls_this_hour", 0))
+                    },
+                    "github_score_explanation": gh_result.get("explanation", {}),
                 }
                 update_github(conn, s["roll_number"], gh_data)
                 s.update(gh_data)

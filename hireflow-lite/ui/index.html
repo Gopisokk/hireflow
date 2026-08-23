@@ -1255,12 +1255,23 @@ function getProjectVerificationHTML(pv) {
   `;
 }
 
+function getApiUsageHTML(api) {
+  if (!api) return '';
+  return `
+    <div class="divider"></div>
+    <div class="section-title">GitHub API Usage</div>
+    <div style="font-size:12px;color:var(--text);margin-top:4px;">
+      <strong>${api.calls_used_this_hour} / ${api.hourly_limit}</strong> calls this hour<br>
+      <span style="color:var(--text-3)">${api.remaining_calls} remaining</span>
+    </div>
+  `;
+}
+
 function getScoreExplanationHTML(expl) {
   if (!expl) return '';
 
   const strong = (expl.strong_evidence || []).map(e => `<li>${e}</li>`).join('');
   const reduce = (expl.reduced_score_reasons || []).map(e => `<li>${e}</li>`).join('');
-  const calls  = expl.api_calls_this_hour !== undefined ? `<div style="margin-top:8px;font-size:10px;color:var(--text-3)">API Calls Used (this hour): ${expl.api_calls_this_hour}</div>` : '';
 
   let html = `<div class="divider"></div>
               <div class="section-title">GitHub Score Explanation</div>
@@ -1268,7 +1279,6 @@ function getScoreExplanationHTML(expl) {
               
   if (strong) html += `<div style="color:var(--green);font-size:12px;font-weight:700;margin-top:8px">Strong Evidence</div><ul class="expl-list">${strong}</ul>`;
   if (reduce) html += `<div style="color:var(--yellow);font-size:12px;font-weight:700;margin-top:8px">Reducing Factors</div><ul class="expl-list">${reduce}</ul>`;
-  html += calls;
   return html;
 }
 

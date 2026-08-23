@@ -114,14 +114,11 @@ def _score_project_authenticity(
     reserved = 50.0
 
     score = (
-        repo_match    * 0.15 +
-        ownership     * 0.15 +
-        authorship    * 0.15 +
+        repo_match    * 0.40 +
+        ownership     * 0.25 +
+        authorship    * 0.20 +
         timeline      * 0.10 +
-        commit_depth  * 0.10 +
-        tech_evidence * 0.15 +
-        readme_align  * 0.05 +
-        reserved      * 0.15
+        tech_evidence * 0.05
     )
     score = round(min(100.0, max(0.0, score)), 1)
 
