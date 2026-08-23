@@ -365,21 +365,6 @@ input::placeholder,textarea::placeholder{color:var(--border-dark)}
         <button class="btn btn-secondary btn-block btn-sm" onclick="resetDB()" id="btn-reset">Reset DB</button>
       </div>
     </div>
-
-    <div class="sb-section">
-      <div class="sb-label">Architecture</div>
-      <div style="font-size:11px;color:var(--text-3);line-height:1.9;font-family:monospace">
-        PDF/DOCX<br>
-        &nbsp;&nbsp;↓ PyMuPDF<br>
-        Plain Text<br>
-        &nbsp;&nbsp;↓ Qwen 1.5B (Ollama)<br>
-        Structured JSON<br>
-        &nbsp;&nbsp;↓ Deterministic Validator<br>
-        Canonical JSON<br>
-        &nbsp;&nbsp;↓&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;↓<br>
-        ATS&nbsp;&nbsp;&nbsp;&nbsp;GitHub Verify
-      </div>
-    </div>
   </aside>
 
   <!-- ── Main content ── -->
@@ -874,6 +859,9 @@ function renderSearchResults(data) {
         </div>
         ${c.github_score !== undefined && c.github_score !== null ?
           `<div style="margin-top:8px"><span class="skill-tag" style="background:var(--blue-bg);border-color:#90caf9;color:var(--blue)">GitHub: ${c.github_score}/100</span></div>` : ''}
+        ${c.github_project_verification ? getProjectVerificationHTML(c.github_project_verification) : ''}
+        ${c.github_api_usage ? getApiUsageHTML(c.github_api_usage) : ''}
+        ${c.github_score_explanation ? getScoreExplanationHTML(c.github_score_explanation) : ''}
       </div>`;
     container.appendChild(card);
   });
@@ -1187,6 +1175,114 @@ async function resetDB() {
 
 // Init
 updatePipelineSteps('ingest');
+
+
+function getProjectVerificationHTML(pv) {
+  if (!pv) return '';
+
+  const statItems = [
+    ['Resume Projects',    pv.resume_project_count || 0, ''],
+    ['GitHub Matched',     `${pv.github_matched_project_count || 0}/${pv.resume_project_count || 0}`, ''],
+    ['Verified',           pv.verified_project_count || 0, 'var(--green)'],
+    ['Uncertain',          pv.uncertain_project_count || 0, 'var(--yellow)'],
+    ['Unverified',         pv.unverified_project_count || 0, 'var(--red)'],
+    ['Coverage %',         (pv.project_coverage_percent || 0) + '%', ''],
+    ['Verification %',     (pv.project_verification_percent || 0) + '%', ''],
+    ['Avg Auth. Score',    (pv.average_project_authenticity_score || 0).toFixed(1), ''],
+    ['Upload Risk High',   pv.high_upload_risk_project_count || 0, pv.high_upload_risk_project_count > 0 ? 'var(--red)' : ''],
+  ];
+
+  const statsHTML = statItems.map(([label, val, col]) => `
+    <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:8px;text-align:center">
+      <div style="font-size:16px;font-weight:700;color:${col || 'var(--text)'}">${val}</div>
+      <div style="font-size:10px;color:var(--text-3);margin-top:2px">${label}</div>
+    </div>`).join('');
+
+  const projects = pv.projects || [];
+  let cardsHTML = '<div style="font-size:11px;color:var(--text-3)">No project verification data available.</div>';
+
+  if (projects.length) {
+    const statusColors = { verified: 'var(--green)', uncertain: 'var(--yellow)', unverified: 'var(--red)' };
+    const statusBg     = { verified: 'var(--green-bg)', uncertain: 'var(--yellow-bg)', unverified: 'var(--red-bg)' };
+
+    cardsHTML = projects.map(p => {
+      const status = p.status || 'unverified';
+      const col    = statusColors[status] || 'var(--text-3)';
+      const bg     = statusBg[status] || 'var(--bg)';
+      const techList = (p.technology_evidence || []).join(', ') || '—';
+      const riskCol  = p.upload_risk === 'high' ? 'var(--red)' : p.upload_risk === 'medium' ? 'var(--yellow)' : 'var(--green)';
+      const flags    = (p.risk_flags || []).join(', ') || 'None';
+
+      return `
+      <div style="border:1px solid var(--border);border-radius:var(--r);margin-bottom:8px;overflow:hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:${bg};cursor:pointer" onclick="this.nextElementSibling.classList.toggle('open')">
+          <div>
+            <span style="font-size:12px;font-weight:700;color:var(--text)">${p.claimed_project || '—'}</span>
+            <span style="font-size:10px;font-weight:700;margin-left:8px;color:${col};text-transform:uppercase;letter-spacing:.5px">${status}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span style="font-size:13px;font-weight:700;color:${col}">${(p.project_score || 0).toFixed(0)}/100</span>
+            <span style="font-size:10px;color:var(--text-3)">${p.confidence || ''}</span>
+          </div>
+        </div>
+        <div style="display:none;padding:10px 12px;font-size:11px;background:var(--surface);border-top:1px solid var(--border)">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 12px">
+            <div><strong>Repository:</strong> ${p.matched_repo || '—'}</div>
+            <div><strong>Similarity:</strong> ${((p.similarity||0)*100).toFixed(0)}%</div>
+            <div><strong>Candidate Authored:</strong> ${p.candidate_is_author ? '&#x2713; Yes' : '&#x2717; Not confirmed'}</div>
+            <div><strong>Fork:</strong> ${p.is_fork === null ? '—' : p.is_fork ? 'Yes (forked repo)' : 'No (original repo)'}</div>
+            <div><strong>Commits:</strong> ${p.total_commits || 0}</div>
+            <div><strong>Active Days:</strong> ${p.active_days || 0}</div>
+            <div><strong>Dev Span:</strong> ${p.development_span_days || 0} days</div>
+            <div><strong>Commit Freq:</strong> ${(p.commit_frequency || 0).toFixed(2)}/day</div>
+            <div><strong>Tech Evidence:</strong> ${techList}</div>
+            <div><strong>Tech Score:</strong> ${p.technology_evidence_score || 0}/100</div>
+            <div><strong>README Sim:</strong> ${((p.readme_similarity||0)*100).toFixed(0)}%</div>
+            <div><strong>Upload Risk:</strong> <span style="color:${riskCol}">${p.upload_risk || 'unknown'}</span></div>
+          </div>
+          ${p.risk_flags && p.risk_flags.length ? `<div style="margin-top:6px;color:var(--yellow)"><strong>Risk Flags:</strong> ${flags}</div>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  return `
+    <div class="divider"></div>
+    <div class="section-title">GitHub Project Verification</div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px">
+      ${statsHTML}
+    </div>
+    <div>${cardsHTML}</div>
+  `;
+}
+
+function getApiUsageHTML(api) {
+  if (!api) return '';
+  return `
+    <div class="divider"></div>
+    <div class="section-title">GitHub API Usage</div>
+    <div style="font-size:12px;color:var(--text);margin-top:4px;">
+      <strong>${api.calls_used_this_hour} / ${api.hourly_limit}</strong> calls this hour<br>
+      <span style="color:var(--text-3)">${api.remaining_calls} remaining</span>
+    </div>
+  `;
+}
+
+function getScoreExplanationHTML(expl) {
+  if (!expl) return '';
+
+  const strong = (expl.strong_evidence || []).map(e => `<li>${e}</li>`).join('');
+  const reduce = (expl.reduced_score_reasons || []).map(e => `<li>${e}</li>`).join('');
+
+  let html = `<div class="divider"></div>
+              <div class="section-title">GitHub Score Explanation</div>
+              <div style="font-size:11px;color:var(--text-2);margin-bottom:8px">${expl.note || ''}</div>`;
+              
+  if (strong) html += `<div style="color:var(--green);font-size:12px;font-weight:700;margin-top:8px">Strong Evidence</div><ul class="expl-list">${strong}</ul>`;
+  if (reduce) html += `<div style="color:var(--yellow);font-size:12px;font-weight:700;margin-top:8px">Reducing Factors</div><ul class="expl-list">${reduce}</ul>`;
+  return html;
+}
+
 </script>
 </body>
 </html>

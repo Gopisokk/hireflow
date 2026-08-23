@@ -155,6 +155,28 @@ _RATE_LIMIT_STATS = {
     "last_reset": None,
 }
 
+_HOURLY_API_CALLS = {}
+
+def get_hourly_api_calls(username: str) -> int:
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    hour_key = now.strftime("%Y-%m-%d-%H")
+    if username not in _HOURLY_API_CALLS:
+        return 0
+    if _HOURLY_API_CALLS[username]["hour"] != hour_key:
+        return 0
+    return _HOURLY_API_CALLS[username]["count"]
+
+def increment_hourly_api_calls(username: str) -> None:
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    hour_key = now.strftime("%Y-%m-%d-%H")
+    if username not in _HOURLY_API_CALLS:
+        _HOURLY_API_CALLS[username] = {"hour": hour_key, "count": 0}
+    if _HOURLY_API_CALLS[username]["hour"] != hour_key:
+        _HOURLY_API_CALLS[username] = {"hour": hour_key, "count": 0}
+    _HOURLY_API_CALLS[username]["count"] += 1
+
 
 def mask_github_token(token: str) -> str:
     """Mask a GitHub PAT for safe logging / display (e.g. ghp_1234...abcd)."""
@@ -219,6 +241,7 @@ def _fetch_github_rest(username: str) -> dict:
                 return None
             if resp.status_code != 200:
                 return None
+            increment_hourly_api_calls(username)
             return resp.json()
         except Exception as e:
             print(f"  → [GitHub REST] Error fetching {url}: {e}")
@@ -372,6 +395,7 @@ def fetch_github_profile(username: str, token: str) -> dict:
         raise RuntimeError(f"GitHub GraphQL errors: {msgs}")
 
     _track_rate_limit(data)
+    increment_hourly_api_calls(username)
 
     user = data.get("data", {}).get("user")
     if user is None:
@@ -489,6 +513,7 @@ def fetch_repo_commit_activity(
             return result
 
         _track_rate_limit(data)
+        increment_hourly_api_calls(owner)
 
         repo = data.get("data", {}).get("repository")
         if not repo:
@@ -1707,25 +1732,17 @@ def run_github_verification(
     top_factors    = sorted(factor_scores.items(), key=lambda x: x[1], reverse=True)[:5]
     bottom_factors = sorted(factor_scores.items(), key=lambda x: x[1])[:5]
 
-    lines = [
-        f"GitHub verification for @{username}: {overall:.1f}/100",
-        f"Checked {len(factor_scores)} factors across 5 weighted groups.",
-        "",
-        "Group scores (weighted):",
-    ]
-    for g, w in GITHUB_GROUP_WEIGHTS.items():
-        gs = group_scores.get(g, 0.0)
-        lines.append(f"  • {g}: {gs:.1f}/100  (weight {int(w*100)}%)")
-    lines.append("")
-    lines.append("Top factor strengths:")
-    for fname, val in top_factors:
-        lines.append(f"  • {fname}: {val:.1f}/10")
-    lines.append("")
-    lines.append("Factors with lowest scores:")
-    for fname, val in bottom_factors:
-        lines.append(f"  • {fname}: {val:.1f}/10")
-
-    explanation = "\n".join(lines)
+    # Structured Explanation
+    strong_evidence = [f"{fname}: {val:.1f}/10" for fname, val in top_factors]
+    reduced_score = [f"{fname}: {val:.1f}/10" for fname, val in bottom_factors]
+    
+    explanation_obj = {
+        "score": round(overall, 1),
+        "strong_evidence": strong_evidence,
+        "reduced_score_reasons": reduced_score,
+        "note": f"Checked {len(factor_scores)} factors across 5 weighted groups.",
+        "api_calls_this_hour": get_hourly_api_calls(username)
+    }
 
     return {
         "score":           round(overall, 1),
@@ -1733,8 +1750,9 @@ def run_github_verification(
         "factor_scores":   factor_scores,
         "group_scores":    group_scores,
         "category_scores": category_scores,     # legacy flat categories
-        "explanation":     explanation,
+        "explanation":     explanation_obj,
         "username":        username,
+        "api_calls_this_hour": get_hourly_api_calls(username),
     }
 
 
