@@ -1,0 +1,589 @@
+FIREFORM + MOFA — CURRENT CODEBASE AND MY CONTRIBUTIONS
+=========================================================
+
+Purpose
+-------
+This document is a personal interview/study reference. It describes the current repositories as observed from their GitHub code/README/PRs and separates the repository-level purpose from my own contributions.
+
+IMPORTANT
+---------
+- FireForm and MoFA are separate open-source projects maintained by their respective organizations.
+- The contribution sections below refer only to PRs authored by Gopisokk that were found in the GitHub history.
+- PR status matters: FireForm #193 is closed and unmerged; FireForm #207 and #203 are open in the inspected GitHub state; MoFA #508 and #840 are merged.
+
+
+=========================================================
+1. FIREFORM
+=========================================================
+
+1.1 What FireForm does
+----------------------
+FireForm is an open-source "report once, file everywhere" system for first responders. The core problem is administrative duplication: a single incident may need to be reported to multiple agencies, each using different PDF forms/templates. FireForm lets a responder provide one master incident description (voice or text), extracts structured information, and reuses that structured data to populate the required forms.
+
+The project README describes:
+- A desktop application for macOS, Windows, and Linux.
+- A frontend packaged with Electron.
+- A Python FastAPI backend with SQLite.
+- Optional local LLM processing through Ollama/open-weight models such as Mistral.
+- Local-first processing so incident/PII data does not leave the machine by default.
+- Structured JSON as the interchange format.
+- PDF template management and automated form filling.
+- API endpoints for reading, previewing, filling, deletion, and retention/purge operations.
+
+High-level flow
+---------------
+Responder voice/text input
+        -> transcription / text
+        -> optional language translation
+        -> local LLM extraction
+        -> structured JSON / master schema
+        -> PDF template field mapping
+        -> generated agency-specific PDFs
+
+Why this architecture matters
+-----------------------------
+The key design idea is separating extraction from presentation. The incident is represented once as structured data, and that data can be mapped into many different PDF templates. This prevents repeated manual entry and keeps the pipeline template-agnostic.
+
+
+1.2 Current codebase areas relevant to my work
+-----------------------------------------------
+The inspected FireForm PRs show the following important modules:
+
+src/llm.py
+- Core local-LLM extraction logic.
+- Builds prompts, sends requests to Ollama, parses responses, and builds the structured answer mapping.
+
+src/file_manipulator.py
+- Coordinates the extraction/fill pipeline.
+- Feeds transcript text into the LLM workflow and passes extracted values into PDF filling.
+
+src/filler.py
+- Handles actual PDF field population.
+- Works with PDF annotations/fields and writes extracted values into the generated document.
+
+api/main.py
+- FastAPI application wiring.
+- Exception handlers and application-level API behavior are registered here.
+
+api/db/repositories.py
+- Template/data access operations such as get_template().
+
+api/db/models.py / api/schemas/forms.py
+- Persistence and API schema definitions for form submissions and associated metadata.
+
+frontend/
+- React/Electron UI layer for interacting with the backend and application workflow.
+
+The exact implementation of every module can evolve; this document focuses on the areas directly evidenced by the selected PRs.
+
+
+=========================================================
+2. MY FIREFORM CONTRIBUTION — PR #193
+=========================================================
+
+PR
+--
+fix: resolve 5 critical architectural issues (race condition, name-based PDF fill, AppError handler, OLLAMA_MODEL env var)
+
+Status
+------
+Closed, not merged in the inspected GitHub state.
+
+Problem 1 — Fragile PDF field mapping
+-------------------------------------
+Original behavior:
+- PDF values were assigned by list position/index.
+- The old logic effectively assumed that answer i belongs to PDF field i.
+
+Why this is dangerous:
+- PDF field ordering is not a semantic contract.
+- If the PDF field order differs from the LLM answer order, values can silently appear in the wrong fields.
+- This is especially bad for administrative forms because the output may look valid while containing incorrect data.
+
+How I solved it
+---------------
+I changed the fill logic from positional matching to semantic field-name matching.
+
+Conceptually:
+
+OLD
+answer[0] -> PDF field[0]
+answer[1] -> PDF field[1]
+
+NEW
+PDF annotation name -> decode field label -> case-insensitive lookup in LLM answer dictionary -> write matching value
+
+The PR specifically changed filler.py to read the PDF annotation field label (annot.T), decode it, and look up the corresponding key in the LLM answer dictionary.
+
+Additional behavior:
+- None becomes an empty string instead of the literal string "None".
+- Lists are joined with "; ".
+- Unmatched fields produce a warning instead of silently receiving the wrong value.
+
+Result
+------
+The mapping becomes field-name driven rather than order driven, making the PDF fill process substantially safer.
+
+
+Problem 2 — Shared mutable LLM state / race condition
+-----------------------------------------------------
+Original behavior:
+- A shared self.llm object was mutated per request.
+- Multiple concurrent requests could interfere with each other because request-specific transcript/field state lived on shared mutable state.
+
+Why this matters
+----------------
+Under concurrent requests, request A could overwrite state needed by request B, potentially producing corrupted or cross-request results.
+
+How I solved it
+---------------
+I moved construction of the LLM object inside fill_form() and created a fresh instance with the request-specific transcript and target fields.
+
+Conceptually:
+
+OLD
+Controller/shared object
+    -> mutate one LLM instance for each request
+
+NEW
+Request A -> new LLM(transcript=A, fields=A)
+Request B -> new LLM(transcript=B, fields=B)
+
+Result
+------
+Each fill operation gets isolated request-scoped LLM state, removing the shared mutable-state race described in the PR.
+
+The same change also converted a silent missing-PDF return into FileNotFoundError so the failure can be handled explicitly.
+
+
+Problem 3 — Duplicate database lookup
+--------------------------------------
+Original behavior:
+- get_template() was called twice during the same fill operation.
+- That unnecessarily doubled the DB round-trip for the template lookup.
+
+How I solved it
+---------------
+I fetched the template once, stored the returned value, and reused it for subsequent logic.
+
+Result
+------
+Fewer redundant database calls and clearer request flow.
+
+
+Problem 4 — AppError handler existed but was never registered
+--------------------------------------------------------------
+Original behavior:
+- A reusable register_exception_handlers(app) function existed.
+- It was not called from api/main.py.
+- AppError exceptions could therefore bubble into generic 500 responses.
+
+How I solved it
+---------------
+I registered the application exception handlers during FastAPI startup in api/main.py.
+
+Result
+------
+Application-level errors can be converted into the intended structured API responses instead of appearing as unhandled 500 crashes.
+
+
+Problem 5 — Hard-coded Ollama model
+-----------------------------------
+Original behavior:
+- The model name was hard-coded as "mistral".
+- Changing the deployed model required editing source code.
+- Host/model resolution was also being repeated inside the per-field loop.
+
+How I solved it
+---------------
+I changed the model resolution to read OLLAMA_MODEL from the environment with "mistral" as the backward-compatible default.
+
+Conceptually:
+
+OLLAMA_MODEL from environment
+        |
+        v
+use configured model if present
+otherwise -> mistral
+
+I also moved host/model resolution outside the per-field loop.
+
+Result
+------
+Deployment becomes configurable without source edits, while preserving the existing default.
+
+
+What PR #193 demonstrates
+-------------------------
+- Backend debugging
+- Concurrency / state isolation
+- Safer data mapping
+- FastAPI exception handling
+- Database-call optimization
+- Environment-based configuration
+- Defensive error handling
+
+Useful interview explanation
+----------------------------
+"I audited a form-filling pipeline and found several correctness and reliability issues. The most important was positional PDF mapping, because values could silently go into the wrong fields. I changed it to semantic field-name matching. I also removed a request-state race by creating the LLM per request, fixed missing exception-handler registration, removed a redundant DB call, and made the Ollama model configurable through the environment."
+
+
+=========================================================
+3. MY FIREFORM CONTRIBUTION — PR #207
+=========================================================
+
+PR
+--
+feat: NLP-driven Geotagging and Map Integration for PDF Reports
+
+Status
+------
+Open in the inspected GitHub state.
+
+Problem
+-------
+First-responder reports may contain location descriptions in natural language, but an incident report is more useful when that location is also represented as precise coordinates and a visual map.
+
+How I solved it
+---------------
+I introduced a geotagging pipeline that connects natural-language extraction, geocoding, map rendering, and PDF generation.
+
+1. Geotagger service
+- Added src/geocoder.py.
+- Uses geopy/Nominatim for geocoding.
+- Uses staticmap to render map images.
+
+2. Implicit location extraction
+- Enhanced src/file_manipulator.py so the LLM asks for a Location Summary from the transcript, even when that field is not explicitly present in the PDF template.
+
+3. Dynamic PDF overlay
+- Integrated PyMuPDF (fitz) into src/filler.py.
+- The generated map image is stamped onto the finished PDF report.
+
+4. Dependencies
+- Added geopy, staticmap, PyMuPDF, and Pillow.
+
+5. Reliability
+- If geocoding/network access fails or the location is ambiguous, the map generation is skipped and the report still completes.
+- Temporary map images are deleted after embedding to avoid unnecessary disk usage.
+
+6. Testing
+- Added unit tests with mocked network responses for geocoding and image generation.
+- Verified the end-to-end flow from a natural-language location such as "Eiffel Tower" to a final PDF containing the map stamp.
+
+Code-level flow
+---------------
+Transcript
+   -> LLM extracts Location Summary
+   -> geocoder.py sends location text to Nominatim
+   -> latitude/longitude returned
+   -> staticmap renders image
+   -> filler.py embeds image using PyMuPDF
+   -> final incident PDF
+
+Fallback path
+-------------
+If geocoding fails:
+location text
+   -> exception/timeout
+   -> log failure
+   -> skip map overlay
+   -> still produce normal PDF
+
+What PR #207 demonstrates
+-------------------------
+- NLP-assisted extraction
+- External API integration
+- Geospatial processing
+- PDF manipulation
+- Resilience / graceful degradation
+- Unit + end-to-end testing
+
+Useful interview explanation
+----------------------------
+"I added a geotagging pipeline to FireForm. The LLM first extracts a location summary, then a geocoder converts that text into coordinates, a map image is rendered, and PyMuPDF overlays it on the final PDF. I also designed the path so a geocoding outage never blocks report generation."
+
+
+=========================================================
+4. MY FIREFORM CONTRIBUTION — PR #203
+=========================================================
+
+PR
+--
+feat: Automated Multilingual Translation Layer for Emergency Reports
+
+Status
+------
+Open in the inspected GitHub state.
+
+Problem
+-------
+International responders may submit incident descriptions in French, Arabic, Spanish, or other languages while the FireForm master schema and generated PDFs need a consistent language format.
+
+How I solved it
+---------------
+I added a translation layer before LLM extraction.
+
+Pipeline
+-------
+Input text
+   -> langdetect identifies language
+   -> deep-translator converts non-English text to English
+   -> translated text enters existing LLM extraction pipeline
+   -> structured schema remains consistent
+   -> final PDFs use standardized English
+
+Code changes
+------------
+src/translator.py
+- New translator module.
+- Detects language and translates to English.
+
+src/file_manipulator.py
+- Routes incoming text through the translator before creating the LLM workflow.
+
+src/llm.py
+- Prompt updated so the LLM knows the input has already been translated.
+
+api/db/models.py + api/schemas/forms.py
+- Store and return detected_language.
+
+requirements.txt
+- Added deep-translator and langdetect.
+
+tests/
+- Unit tests for multiple languages and failure cases.
+- Integration tests verify detected_language persistence/response.
+
+Fallback behavior
+-----------------
+- If translation or detection fails, the original text is passed through to the LLM instead of blocking the report.
+- English input is kept unchanged to avoid unnecessary translation latency.
+
+What PR #203 demonstrates
+-------------------------
+- NLP preprocessing
+- Internationalization
+- Pipeline design
+- Data persistence
+- Fault tolerance
+- Unit and integration testing
+
+Useful interview explanation
+----------------------------
+"I inserted a language-normalization layer before extraction. The system detects the input language, translates it into the canonical language used by the master schema, then lets the existing LLM pipeline operate unchanged. I also persisted the detected language and added fallback behavior so a translation service failure does not block emergency reporting."
+
+
+=========================================================
+5. MOFA
+=========================================================
+
+5.1 What MoFA does
+------------------
+MoFA is a modular framework for building AI agents. Its README describes a Rust-centered microkernel architecture with a dual-layer plugin system: compile-time Rust/WASM plugins for performance and runtime Rhai scripts for dynamic behavior.
+
+Major concepts in the current README include:
+- Rust core / mofa-kernel microkernel.
+- UniFFI bindings for polyglot integration.
+- Compile-time plugins and runtime plugins.
+- Agent lifecycle management.
+- Agent coordination and priority scheduling.
+- Communication bus for agents.
+- Workflow engine.
+- Standardized LLM capability/plugin interfaces.
+- Multi-agent collaboration modes such as sequential, parallel, debate, consensus, request-response, and publish-subscribe.
+- Actor-style concurrency using Ractor.
+- Distributed dataflow support through Dora-rs.
+- Gateway/control-plane capabilities such as health checks, circuit breakers, load balancing, rate limiting, observability, and consensus.
+- Persistence backends including PostgreSQL, MySQL, and SQLite.
+- Persistent agent sessions and memory.
+- Rhai scripting, dynamic tools, rule engine, and hot loading.
+
+High-level architecture
+-----------------------
+Applications / user agents
+        |
+        v
+Runtime workflow + agent coordination
+        |
+        +---- Runtime Rhai plugins
+        |
+        +---- Compile-time Rust/WASM plugins
+        |
+        v
+mofa-kernel microkernel
+        |
+        +---- lifecycle management
+        +---- metadata
+        +---- communication
+        +---- scheduling
+
+This design lets performance-sensitive code remain native while business logic can be changed dynamically through scripts.
+
+
+=========================================================
+6. MY MOFA CONTRIBUTION — PR #508
+=========================================================
+
+PR
+--
+fix(plugins): correct stop() state transition to PluginState::Loaded in LLMPlugin, ToolPlugin, StoragePlugin
+
+Status
+------
+Merged.
+
+Problem
+-------
+Three concrete AgentPlugin implementations incorrectly changed their state to PluginState::Paused when stop() was called.
+
+Why this is wrong
+-----------------
+MoFA distinguishes:
+- pause() -> temporary suspension -> PluginState::Paused
+- stop() -> halt execution but keep the plugin loaded and restartable -> PluginState::Loaded
+
+Using Paused for stop() breaks the intended lifecycle semantics and can confuse restart logic.
+
+How I solved it
+---------------
+I corrected stop() in:
+- LLMPlugin
+- ToolPlugin
+- StoragePlugin
+
+Each now transitions to PluginState::Loaded.
+
+I also added four Tokio tests:
+- test_llm_plugin_stop_sets_loaded_state
+- test_tool_plugin_stop_sets_loaded_state
+- test_storage_plugin_stop_sets_loaded_state
+- test_llm_plugin_can_restart_after_stop
+
+Result
+------
+The lifecycle becomes:
+Unloaded -> Loading -> Loaded -> Running
+                            ^        |
+                            |       stop()
+                            +-------+
+
+Pause is separate:
+Running -> Paused -> resume() -> Running
+
+Tests were run with cargo test -p mofa-plugins.
+
+Why this PR is valuable
+-----------------------
+This is a framework-level correctness fix, not a cosmetic change. It demonstrates understanding of state machines, lifecycle semantics, Rust traits/implementations, async test structure, and regression prevention.
+
+Useful interview explanation
+----------------------------
+"The framework had a semantic bug in its plugin lifecycle: stop() was putting plugins into Paused, even though paused and stopped have different meanings. I corrected the state transition for three plugin implementations and added Tokio tests, including a restart-after-stop regression test."
+
+
+=========================================================
+7. MY MOFA CONTRIBUTION — PR #840
+=========================================================
+
+PR
+--
+Consolidate reqwest dependency to v0.12 across workspace
+
+Status
+------
+Merged.
+
+Problem
+-------
+Different crates in the workspace depended on different reqwest versions. That caused Cargo to resolve and compile more than one asynchronous HTTP stack, including different hyper generations.
+
+Why this matters
+----------------
+- Larger dependency/build footprint.
+- Longer builds.
+- Potential type incompatibilities when crates need to share HTTP-client types.
+
+How I solved it
+---------------
+I moved reqwest = "0.12" into the workspace-level dependency declaration and changed dependent crates to use the workspace dependency.
+
+Updated crates referenced in the PR:
+- mofa-cli
+- mofa-foundation
+- mofa-plugins
+- mofa-monitoring
+
+I also checked the monitoring exporter against the reqwest 0.12 builder API.
+
+Validation
+----------
+- cargo check
+- cargo build --workspace
+- cargo tree | grep reqwest to verify one resolved version
+
+Result
+------
+The workspace uses a unified reqwest version, reducing duplicate dependency resolution and avoiding cross-version client type mismatches.
+
+Useful interview explanation
+----------------------------
+"I consolidated a duplicated HTTP dependency across a Rust workspace. Multiple crates were pulling different reqwest versions, which meant duplicate hyper stacks and potential type incompatibility. I moved reqwest 0.12 to workspace dependencies, updated consumers, and verified the workspace build and dependency tree."
+
+
+=========================================================
+8. HOW TO PRESENT THESE CONTRIBUTIONS
+=========================================================
+
+For FireForm, lead with:
+1. PR #193 — architecture/reliability/debugging.
+2. PR #207 — NLP + geospatial + PDF integration.
+3. PR #203 — multilingual NLP preprocessing.
+
+For MoFA, lead with:
+1. PR #508 — plugin lifecycle/state-machine correctness.
+2. PR #840 — Rust workspace dependency management.
+
+Best interview story across both projects
+-----------------------------------------
+"I have worked on both application-level AI pipelines and framework-level infrastructure. In FireForm I solved production-style issues around concurrency, semantic PDF field mapping, API errors, model configuration, geospatial enrichment, and multilingual preprocessing. In MoFA I worked on Rust agent infrastructure, fixing plugin lifecycle state semantics and consolidating workspace dependencies."
+
+
+=========================================================
+9. TERMS TO BE ABLE TO EXPLAIN
+=========================================================
+
+FireForm
+- FastAPI
+- SQLite
+- Ollama
+- local LLM
+- structured JSON/master schema
+- PDF annotations / field names
+- PyMuPDF
+- geopy / Nominatim
+- staticmap
+- langdetect
+- deep-translator
+- request-scoped state
+- race condition
+- exception handlers
+
+MoFA
+- Rust
+- microkernel architecture
+- AgentPlugin
+- plugin lifecycle/state machine
+- Loaded vs Paused
+- tokio::test
+- workspace dependencies
+- Cargo
+- reqwest
+- hyper
+- compile-time vs runtime plugins
+- Rhai
+- actor-style concurrency
+- agent coordination
+
+
+END
